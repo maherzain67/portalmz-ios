@@ -7,7 +7,7 @@ enum Look: String, CaseIterable {
     var name: String { rawValue.capitalized }
 }
 
-/// Colours the camera's pictures. Used from the tracker's work queue only.
+/// Colours and steadies the camera's pictures. Used from the tracker's work queue only.
 final class Filter {
     var look = Look.natural
     private let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: CGColorSpace(name: CGColorSpace.itur_709) as Any])
@@ -16,11 +16,21 @@ final class Filter {
     private var size = CGSize.zero
 
     /// The picture with the chosen look, or the untouched one if anything fails.
-    func apply(_ image: CVPixelBuffer) -> CVPixelBuffer {
-        guard look != .natural, let out = blank(like: image) else { return image }
+    func apply(_ image: CVPixelBuffer, steady: Steady.Corners? = nil) -> CVPixelBuffer {
+        guard look != .natural || steady != nil, let out = blank(like: image) else { return image }
         let source = CIImage(cvPixelBuffer: image)
         CVBufferPropagateAttachments(image, out)
-        context.render(paint(source).cropped(to: source.extent), to: out, bounds: source.extent, colorSpace: space)
+        var picture = source
+        if let steady {
+            let f = CIFilter.perspectiveTransform()
+            f.inputImage = source
+            f.topLeft = steady.topLeft
+            f.topRight = steady.topRight
+            f.bottomRight = steady.bottomRight
+            f.bottomLeft = steady.bottomLeft
+            picture = (f.outputImage ?? source).cropped(to: source.extent)
+        }
+        context.render(paint(picture).cropped(to: source.extent), to: out, bounds: source.extent, colorSpace: space)
         return out
     }
 

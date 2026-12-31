@@ -203,10 +203,16 @@ struct FilmView: View {
             .tint(amber)
         } else {
             HStack {
-                Button { tracker.lockLight(!tracker.lightLocked) } label: {
-                    Label("Lock light", systemImage: tracker.lightLocked ? "lock.fill" : "lock.open")
-                        .font(.footnote).labelStyle(.titleAndIcon)
+                VStack(alignment: .leading, spacing: 14) {
+                    Button { tracker.lockLight(!tracker.lightLocked) } label: {
+                        Label(tracker.lightLocked ? "Light locked" : "Auto light", systemImage: tracker.lightLocked ? "lock.fill" : "sun.max.fill")
+                    }
+                    Button { tracker.steadyOn.toggle() } label: {
+                        Label(tracker.steadyOn ? "Steady on" : "Steady off", systemImage: tracker.steadyOn ? "checkmark.circle.fill" : "circle")
+                    }
+                    .disabled(tracker.recordingSince != nil)
                 }
+                .font(.footnote).labelStyle(.titleAndIcon)
                 .frame(maxWidth: .infinity)
                 Button { tracker.record(tracker.recordingSince == nil) } label: {
                     ZStack {

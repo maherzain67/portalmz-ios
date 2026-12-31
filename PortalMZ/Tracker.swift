@@ -33,6 +33,13 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             work.async { self.filter.look = look }
         }
     }
+    @Published var steadyOn: Bool {
+        didSet {
+            UserDefaults.standard.set(steadyOn, forKey: "steady")
+            let on = steadyOn
+            work.async { self.steadying = on; self.steady.reset() }
+        }
+    }
     @Published private(set) var connected = false
     @Published private(set) var wrongCode = false
     @Published private(set) var distance: Float?      // to your eyes, or to the wall, metres
@@ -57,6 +64,10 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     // Only touched on the work queue
     private let recorder = Recorder()
     private let filter = Filter()
+    private var steady = Steady()
+    private var steadying = true
+    private var metering = true         // keep the exposure set for the picture on the wall
+    private var metered = CGPoint(x: -1, y: -1), meteredAt: TimeInterval = 0
     private var active = Mode.film
     private var aims: [Mark] = []       // the last moments of aiming
     private var marks: [Mark] = []
@@ -70,8 +81,11 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .film
         let look = Look(rawValue: UserDefaults.standard.string(forKey: "look") ?? "") ?? .natural
         self.look = look
+        let on = UserDefaults.standard.object(forKey: "steady") as? Bool ?? true
+        steadyOn = on
         super.init()
         filter.look = look
+        steadying = on
         session.delegate = self
         session.delegateQueue = work
         link.onReply = { [weak self] reply in self?.heard(reply) }
@@ -159,6 +173,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             if let old = self.anchor { self.session.remove(anchor: old) }
             self.anchor = nil; self.markID = nil; self.sendMarks = false
             self.marks = []; self.aims = []
+            self.steady.reset()
         }
     }
 
@@ -244,9 +259,32 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         let color: AVCaptureDevice.WhiteBalanceMode = on ? .locked : .continuousAutoWhiteBalance
         if camera.isExposureModeSupported(light) { camera.exposureMode = light }
         if camera.isWhiteBalanceModeSupported(color) { camera.whiteBalanceMode = color }
+        // A touch darker than usual, so the glowing picture keeps its colours in a dark room
+        if !on { camera.setExposureTargetBias(max(camera.minExposureTargetBias, -0.4), completionHandler: nil) }
         camera.unlockForConfiguration()
         #endif
+        work.async { self.metering = !on; self.metered = CGPoint(x: -1, y: -1) }
         lightLocked = on
+    }
+
+    /// Auto exposure looks at the picture on the wall, wherever it is in the view,
+    /// instead of at the dark room around it.
+    private func meter(_ frame: ARFrame, _ wall: SIMD3<Float>) {
+        guard metering, frame.timestamp - meteredAt > 0.4 else { return }
+        let camera = frame.camera, size = camera.imageResolution
+        let ahead = simd_dot(wall - place(camera.transform), -SIMD3(camera.transform.columns.2.x, camera.transform.columns.2.y, camera.transform.columns.2.z))
+        guard ahead > 0.2 else { return }
+        let p = camera.projectPoint(wall, orientation: .landscapeRight, viewportSize: size)
+        let at = CGPoint(x: min(0.9, max(0.1, p.x / size.width)), y: min(0.9, max(0.1, p.y / size.height)))
+        // Only when it has really moved: every change makes the camera measure afresh
+        guard hypot(at.x - metered.x, at.y - metered.y) > 0.08 else { return }
+        meteredAt = frame.timestamp
+        guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera,
+              device.isExposurePointOfInterestSupported, (try? device.lockForConfiguration()) != nil else { return }
+        device.exposurePointOfInterest = at
+        if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        device.unlockForConfiguration()
+        metered = at
     }
 
     // MARK: Every camera picture
@@ -298,7 +336,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         } else if let pinned {
             away = simd_distance(from, place(pinned))
         }
-        step(image: frame.capturedImage, camera: camera.transform, pinned: pinned, sure: sure, time: frame.timestamp)
+        if let pinned { meter(frame, place(pinned)) }
+        step(image: frame.capturedImage, camera: camera.transform, lens: camera.intrinsics, pinned: pinned, sure: sure, time: frame.timestamp)
         if why != hintNow {
             hintNow = why
             DispatchQueue.main.async { self.hint = why }
@@ -313,7 +352,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     /// Tells the PC where the phone is, and shows and records the picture.
-    private func step(image: CVPixelBuffer, camera: simd_float4x4, pinned: simd_float4x4?, sure: Bool, time: TimeInterval) {
+    private func step(image: CVPixelBuffer, camera: simd_float4x4, lens: simd_float3x3, pinned: simd_float4x4?, sure: Bool, time: TimeInterval) {
         if marks.count < 4 {
             link.send("\"f\":1,\"aim\":\(marks.count)")
         } else if let pinned, let id = markID {
@@ -331,7 +370,13 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         if !recorder.isOn, max(abs(x), abs(y)) > 0.5 {
             angle = abs(x) > abs(y) ? (x < 0 ? .pi / 2 : -.pi / 2) : (y > 0 ? 0 : .pi)
         }
-        let picture = filter.apply(image)
+        // Not while marking: there the cross must sit exactly on the target
+        var corners: Steady.Corners?
+        if steadying, marks.count == 4 {
+            let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
+            corners = steady.corners(camera: camera, lens: lens, size: size, time: time)
+        }
+        let picture = filter.apply(image, steady: corners)
         recorder.add(picture, at: time)
         preview.show(picture, at: time)
     }
@@ -448,7 +493,10 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
         CVPixelBufferUnlockBaseAddress(image, [])
-        step(image: image, camera: camera, pinned: anchor?.transform, sure: true, time: t)
+        // a shaking hand, for the stabilizer to work on
+        let shake = simd_float4x4(simd_quatf(angle: Float(sin(t * 40)) * 0.01, axis: SIMD3<Float>(0, 1, 0)))
+        let lens = simd_float3x3(columns: (SIMD3<Float>(1450, 0, 0), SIMD3<Float>(0, 1450, 0), SIMD3<Float>(960, 540, 1)))
+        step(image: image, camera: camera * shake, lens: lens, pinned: anchor?.transform, sure: true, time: t)
         show(2, CGPoint(x: 0.5, y: 0.5), t)
     }
     #endif
