@@ -68,7 +68,8 @@ jobs:
             cp "$DATA"/Documents/*.mp4 shots/film.mp4
             cp "$DATA"/Documents/*.txt shots/frames.txt
             cat shots/frames.txt; echo
-            [ "$(grep -oE 'offered [0-9]+' shots/frames.txt | grep -oE '[0-9]+')" -ge 50 ]
+            # 60 pictures a second leave 16 ms for each. The rates only show how fast this Mac is.
+            [ "$(grep -oE 'per picture [0-9]+' shots/frames.txt | grep -oE '[0-9]+')" -le 16 ]
             swift ci/video.swift shots/film.mp4 > shots/video.txt && V=1 || V=0
             cat shots/video.txt
             [ $V = 1 ]
