@@ -128,7 +128,18 @@ struct FilmView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            ModePicker()
+            HStack {
+                ModePicker()
+                Spacer()
+                Menu {
+                    Picker("Filter", selection: $tracker.look) {
+                        ForEach(Look.allCases, id: \.self) { Text($0.name) }
+                    }
+                } label: {
+                    Label(tracker.look.name, systemImage: "camera.filters").font(.subheadline.weight(.semibold))
+                }
+                .tint(amber)
+            }
             ZStack {
                 PreviewView(preview: tracker.preview)
                 if tracker.target < 4 { cross }

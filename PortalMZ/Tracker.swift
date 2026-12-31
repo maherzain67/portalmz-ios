@@ -26,6 +26,13 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             if running { begin() }
         }
     }
+    @Published var look: Look {
+        didSet {
+            UserDefaults.standard.set(look.rawValue, forKey: "look")
+            let look = look
+            work.async { self.filter.look = look }
+        }
+    }
     @Published private(set) var connected = false
     @Published private(set) var wrongCode = false
     @Published private(set) var distance: Float?      // to your eyes, or to the wall, metres
@@ -49,6 +56,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
 
     // Only touched on the work queue
     private let recorder = Recorder()
+    private let filter = Filter()
     private var active = Mode.film
     private var aims: [Mark] = []       // the last moments of aiming
     private var marks: [Mark] = []
@@ -60,7 +68,10 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
 
     override init() {
         mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .film
+        let look = Look(rawValue: UserDefaults.standard.string(forKey: "look") ?? "") ?? .natural
+        self.look = look
         super.init()
+        filter.look = look
         session.delegate = self
         session.delegateQueue = work
         link.onReply = { [weak self] reply in self?.heard(reply) }
@@ -320,8 +331,9 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         if !recorder.isOn, max(abs(x), abs(y)) > 0.5 {
             angle = abs(x) > abs(y) ? (x < 0 ? .pi / 2 : -.pi / 2) : (y > 0 ? 0 : .pi)
         }
-        recorder.add(image, at: time)
-        preview.show(image, at: time)
+        let picture = filter.apply(image)
+        recorder.add(picture, at: time)
+        preview.show(picture, at: time)
     }
 
     /// LiDAR distance straight ahead: the middle value of a small patch.

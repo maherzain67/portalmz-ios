@@ -36,7 +36,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [film, eyes]
+        # Mac minutes are costly: Eyes is only checked when started by hand
+        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["film","eyes"]' || '["film"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Build for the simulator
@@ -58,7 +59,7 @@ jobs:
           xcrun simctl install "$UD" build/Debug-iphonesimulator/PortalMZ.app
           xcrun simctl privacy "$UD" grant photos-add com.mz.portalmz
           python3 ci/pc.py ${{ matrix.mode }} 60 > shots/pc.txt & PC=$!
-          xcrun simctl launch "$UD" com.mz.portalmz -mode ${{ matrix.mode }} -auto 1 -link "portalmz://127.0.0.1:5231?k=123456"
+          xcrun simctl launch "$UD" com.mz.portalmz -mode ${{ matrix.mode }} -auto 1 -look cinema -link "portalmz://127.0.0.1:5231?k=123456"
           for i in 1 2 3 4 5 6 7 8 9; do sleep 2; xcrun simctl io "$UD" screenshot "shots/${{ matrix.mode }}-$i.png" >/dev/null 2>&1; done
           wait $PC && OK=1 || OK=0
           cat shots/pc.txt
