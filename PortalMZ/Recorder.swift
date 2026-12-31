@@ -12,11 +12,17 @@ final class Recorder {
     private var written = 0, skipped = 0, first: TimeInterval = 0, last: TimeInterval = 0
 
     var isOn: Bool { wanted }
+    #if targetEnvironment(simulator)
+    var spent: [Double] = [] // seconds of work on each picture, for the build check
+    #endif
 
     /// angle: how far the picture must be turned to be upright
     func start(angle: CGFloat) {
         self.angle = angle
         written = 0; skipped = 0
+        #if targetEnvironment(simulator)
+        spent = []
+        #endif
         wanted = true
     }
 
@@ -71,7 +77,8 @@ final class Recorder {
         let rate = Int((Double(written) / max(0.1, last - first)).rounded())
         #if targetEnvironment(simulator)
         let offered = Double(written + skipped) / max(0.1, last - first)
-        try? "written \(written) skipped \(skipped) offered \(Int(offered)) a second"
+        let t = spent.sorted(), ms = { (part: Double) in t.isEmpty ? 0 : Int(t[Int(Double(t.count - 1) * part)] * 1000) }
+        try? "written \(written) skipped \(skipped) offered \(Int(offered)) a second, work per picture \(ms(0.5)) ms, slowest \(ms(1)) ms"
             .write(to: w.outputURL.deletingPathExtension().appendingPathExtension("txt"), atomically: true, encoding: .utf8)
         #endif
         w.finishWriting {

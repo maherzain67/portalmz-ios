@@ -376,6 +376,10 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
             corners = steady.corners(camera: camera, lens: lens, size: size, time: time)
         }
+        #if targetEnvironment(simulator)
+        let began = ProcessInfo.processInfo.systemUptime
+        defer { recorder.spent.append(ProcessInfo.processInfo.systemUptime - began) }
+        #endif
         let picture = filter.apply(image, steady: corners)
         recorder.add(picture, at: time)
         preview.show(picture, at: time)
@@ -446,6 +450,7 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
     // The simulator has no camera, so the build check uses a made-up room:
     // a picture of 1.6 x 0.9 m on a wall 2 m ahead, and `-auto 1` does the tapping.
     private var pretender: Timer?
+    private let free = DispatchSemaphore(value: 1) // like ARKit, skip a picture while the last one is being worked on
     private var ticks = 0
     private func pretend() {
         pretender?.invalidate()
@@ -455,7 +460,12 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
             guard let self else { return }
             self.ticks += 1
             let n = self.ticks, t = ProcessInfo.processInfo.systemUptime
-            self.work.async { film ? self.pretendFilm(t) : self.pretendEyes(t) }
+            if self.free.wait(timeout: .now()) == .success {
+                self.work.async {
+                    film ? self.pretendFilm(t) : self.pretendEyes(t)
+                    self.free.signal()
+                }
+            }
             guard auto, film else { return }
             if self.target < 4, n % 60 == 0 { self.mark() }
             if n == 420, self.size != nil { self.record(true) }
