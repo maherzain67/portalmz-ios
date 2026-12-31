@@ -1,0 +1,67 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: |
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project PortalMZ.xcodeproj -target PortalMZ -configuration Release \
+            -sdk iphoneos SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/PortalMZ.app Payload/
+          plutil -p Payload/PortalMZ.app/Info.plist | grep -E "Usage|portalmz"
+          zip -qr PortalMZ.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PortalMZ-ipa
+          path: PortalMZ.ipa
+
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for the simulator
+        run: |
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -project PortalMZ.xcodeproj -target PortalMZ -configuration Debug \
+            -sdk iphonesimulator SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build
+      - name: Run it against a pretend PC
+        run: |
+          mkdir -p shots
+          UD=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=[x for r,v in json.load(sys.stdin)['devices'].items() if 'iOS' in r for x in v]
+          print(next((x['udid'] for w in ['iPhone 17 Pro','iPhone 16 Pro'] for x in d if x['name']==w),d[0]['udid']))")
+          xcrun simctl boot "$UD"
+          xcrun simctl bootstatus "$UD" -b
+          xcrun simctl install "$UD" build/Debug-iphonesimulator/PortalMZ.app
+          xcrun simctl launch "$UD" com.mz.portalmz; sleep 8
+          xcrun simctl io "$UD" screenshot shots/pairing.png
+          xcrun simctl terminate "$UD" com.mz.portalmz
+          python3 ci/pc.py 45 > shots/pc.txt & PC=$!
+          xcrun simctl launch "$UD" com.mz.portalmz -link "portalmz://127.0.0.1:5231?k=123456"; sleep 20
+          xcrun simctl io "$UD" screenshot shots/running.png
+          wait $PC && OK=1 || OK=0
+          cat shots/pc.txt
+          [ $OK = 1 ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
