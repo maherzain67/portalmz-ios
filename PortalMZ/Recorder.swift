@@ -9,12 +9,14 @@ final class Recorder {
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var angle: CGFloat = 0
     private var wanted = false
+    private var written = 0, skipped = 0, first: TimeInterval = 0, last: TimeInterval = 0
 
     var isOn: Bool { wanted }
 
     /// angle: how far the picture must be turned to be upright
     func start(angle: CGFloat) {
         self.angle = angle
+        written = 0; skipped = 0
         wanted = true
     }
 
@@ -22,10 +24,15 @@ final class Recorder {
         guard wanted else { return }
         let stamp = CMTime(seconds: time, preferredTimescale: 90_000)
         if writer == nil {
+            first = time
             do { try open(image, stamp) } catch { wanted = false; return }
         }
-        if writer?.status == .writing, input?.isReadyForMoreMediaData == true {
-            adaptor?.append(image, withPresentationTime: stamp)
+        last = time
+        if writer?.status == .writing, input?.isReadyForMoreMediaData == true,
+           adaptor?.append(image, withPresentationTime: stamp) == true {
+            written += 1
+        } else {
+            skipped += 1 // the encoder is still busy
         }
     }
 
@@ -61,6 +68,12 @@ final class Recorder {
             done("The recording failed: \(w.error?.localizedDescription ?? "unknown problem")")
             return
         }
+        let rate = Int((Double(written) / max(0.1, last - first)).rounded())
+        #if targetEnvironment(simulator)
+        let offered = Double(written + skipped) / max(0.1, last - first)
+        try? "written \(written) skipped \(skipped) offered \(Int(offered)) a second"
+            .write(to: w.outputURL.deletingPathExtension().appendingPathExtension("txt"), atomically: true, encoding: .utf8)
+        #endif
         w.finishWriting {
             guard w.status == .completed else {
                 done("The recording failed: \(w.error?.localizedDescription ?? "unknown problem")")
@@ -75,7 +88,7 @@ final class Recorder {
                     #if !targetEnvironment(simulator) // the build check looks at the file
                     if ok { try? FileManager.default.removeItem(at: w.outputURL) }
                     #endif
-                    done(ok ? "Saved to Photos." : kept)
+                    done(ok ? "Saved to Photos, \(rate) frames a second." : kept)
                 }
             }
         }

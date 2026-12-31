@@ -183,7 +183,13 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
         sendMarks = true
     }
 
-    private func tell(_ text: String) { DispatchQueue.main.async { self.note = text } }
+    /// A short message that clears itself, so it never hides a tracking warning for long.
+    private func tell(_ text: String) {
+        DispatchQueue.main.async {
+            self.note = text
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if self.note == text { self.note = nil } }
+        }
+    }
 
     private func heard(_ reply: Link.Reply) {
         work.async {
@@ -195,7 +201,8 @@ final class Tracker: NSObject, ObservableObject, ARSessionDelegate {
                 DispatchQueue.main.async { if self.size != text { self.size = text } }
             case .refused(let id, let why) where id == self.markID:
                 self.markID = nil
-                DispatchQueue.main.async { self.startOver(); self.note = why }
+                DispatchQueue.main.async { self.startOver() }
+                self.tell(why)
             default: break
             }
         }

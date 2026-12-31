@@ -65,7 +65,12 @@ jobs:
           if [ ${{ matrix.mode }} = film ]; then
             DATA=$(xcrun simctl get_app_container "$UD" com.mz.portalmz data)
             cp "$DATA"/Documents/*.mp4 shots/film.mp4
-            swift ci/video.swift shots/film.mp4 | tee shots/video.txt
+            cp "$DATA"/Documents/*.txt shots/frames.txt
+            cat shots/frames.txt; echo
+            [ "$(grep -oE 'offered [0-9]+' shots/frames.txt | grep -oE '[0-9]+')" -ge 50 ]
+            swift ci/video.swift shots/film.mp4 > shots/video.txt && V=1 || V=0
+            cat shots/video.txt
+            [ $V = 1 ]
           fi
           [ $OK = 1 ]
       - uses: actions/upload-artifact@v4
