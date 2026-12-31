@@ -19,7 +19,7 @@ struct PortalApp: App {
     }
 }
 
-private let amber = Color(red: 1, green: 0.76, blue: 0.4)
+let amber = Color(red: 1, green: 0.76, blue: 0.4)
 
 struct MainView: View {
     @EnvironmentObject var tracker: Tracker
@@ -29,7 +29,7 @@ struct MainView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if tracker.pc == nil { pairing } else { running }
+            if tracker.pc == nil { pairing } else if tracker.mode == .film { FilmView(typing: $typing) } else { running }
             if dark {
                 Color.black.ignoresSafeArea()
                     .overlay(alignment: .bottom) {
@@ -61,6 +61,7 @@ struct MainView: View {
 
     private var running: some View {
         VStack(spacing: 24) {
+            ModePicker()
             VStack(spacing: 10) {
                 row(tracker.connected, tracker.connected ? "Connected to the PC" : tracker.wrongCode ? "Wrong code. Scan it again." : "Looking for the PC…")
                 row(tracker.distance != nil, tracker.distance != nil ? "Sees your eyes" : "Cannot see your eyes")
@@ -105,6 +106,112 @@ struct MainView: View {
         Label(text, systemImage: ok ? "checkmark.circle.fill" : "circle.dotted")
             .foregroundStyle(ok ? .green : .orange)
             .font(.headline)
+    }
+}
+
+struct ModePicker: View {
+    @EnvironmentObject var tracker: Tracker
+    var body: some View {
+        Picker("Mode", selection: $tracker.mode) {
+            ForEach(Mode.allCases, id: \.self) { Text($0.name) }
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 240)
+        .disabled(tracker.recordingSince != nil)
+    }
+}
+
+struct FilmView: View {
+    @EnvironmentObject var tracker: Tracker
+    @Binding var typing: Bool
+    private let corners = ["top left", "top right", "bottom right", "bottom left"]
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ModePicker()
+            ZStack {
+                PreviewView(preview: tracker.preview)
+                if tracker.target < 4 { cross }
+                VStack {
+                    banner
+                    Spacer()
+                    if let since = tracker.recordingSince {
+                        Label { Text(since, style: .timer).monospacedDigit() } icon: { Image(systemName: "circle.fill").foregroundStyle(.red) }
+                            .padding(8).background(.black.opacity(0.6), in: Capsule())
+                    }
+                }
+                .padding(10)
+            }
+            .aspectRatio(9.0 / 16, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            controls.frame(height: 76)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    private var cross: some View {
+        GeometryReader { g in
+            ZStack {
+                Circle().stroke(amber, lineWidth: 2).frame(width: 44, height: 44)
+                Rectangle().fill(amber).frame(width: 1.5, height: 70)
+                Rectangle().fill(amber).frame(width: 70, height: 1.5)
+            }
+            .shadow(color: .black, radius: 2)
+            .position(x: tracker.spot.x * g.size.width, y: tracker.spot.y * g.size.height)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var message: (String, Color) {
+        if let p = tracker.problem { return (p, .red) }
+        if !tracker.connected { return (tracker.wrongCode ? "Wrong code. Scan it again." : "Looking for the PC…", .orange) }
+        if let n = tracker.note { return (n, amber) }
+        if let h = tracker.hint { return (h, .orange) }
+        if tracker.target < 4 { return ("Aim the cross at the bright target, \(corners[tracker.target]), and tap Mark", .white) }
+        return (tracker.size ?? "Measuring…", .green)
+    }
+
+    private var banner: some View {
+        Text(message.0).foregroundStyle(message.1)
+            .font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder private var controls: some View {
+        if tracker.target < 4 {
+            HStack(spacing: 14) {
+                Button("Change PC") { typing = true }.buttonStyle(.bordered)
+                Button { tracker.mark() } label: {
+                    Text("Mark \(tracker.target + 1) of 4").font(.headline).foregroundStyle(.black).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!tracker.connected || tracker.distance == nil)
+                if tracker.target > 0 { Button("Restart") { tracker.startOver() }.buttonStyle(.bordered) }
+            }
+            .tint(amber)
+        } else {
+            HStack {
+                Button { tracker.lockLight(!tracker.lightLocked) } label: {
+                    Label("Lock light", systemImage: tracker.lightLocked ? "lock.fill" : "lock.open")
+                        .font(.footnote).labelStyle(.titleAndIcon)
+                }
+                .frame(maxWidth: .infinity)
+                Button { tracker.record(tracker.recordingSince == nil) } label: {
+                    ZStack {
+                        Circle().stroke(.white, lineWidth: 4).frame(width: 68, height: 68)
+                        RoundedRectangle(cornerRadius: tracker.recordingSince == nil ? 28 : 7).fill(.red)
+                            .frame(width: tracker.recordingSince == nil ? 56 : 30, height: tracker.recordingSince == nil ? 56 : 30)
+                    }
+                }
+                .accessibilityLabel(tracker.recordingSince == nil ? "Record" : "Stop recording")
+                .disabled(tracker.size == nil)
+                Button("Mark again") { tracker.startOver() }
+                    .font(.footnote).frame(maxWidth: .infinity)
+                    .disabled(tracker.recordingSince != nil)
+            }
+            .tint(amber)
+        }
     }
 }
 

@@ -1,0 +1,83 @@
+import AVFoundation
+import Photos
+
+/// Writes the camera's pictures to a video and puts it in Photos.
+/// Used from the tracker's work queue only.
+final class Recorder {
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private var angle: CGFloat = 0
+    private var wanted = false
+
+    var isOn: Bool { wanted }
+
+    /// angle: how far the picture must be turned to be upright
+    func start(angle: CGFloat) {
+        self.angle = angle
+        wanted = true
+    }
+
+    func add(_ image: CVPixelBuffer, at time: TimeInterval) {
+        guard wanted else { return }
+        let stamp = CMTime(seconds: time, preferredTimescale: 90_000)
+        if writer == nil {
+            do { try open(image, stamp) } catch { wanted = false; return }
+        }
+        if writer?.status == .writing, input?.isReadyForMoreMediaData == true {
+            adaptor?.append(image, withPresentationTime: stamp)
+        }
+    }
+
+    private func open(_ image: CVPixelBuffer, _ stamp: CMTime) throws {
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let name = DateFormatter()
+        name.locale = Locale(identifier: "en_US_POSIX")
+        name.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let w = try AVAssetWriter(outputURL: folder.appendingPathComponent("Portal \(name.string(from: Date())).mp4"), fileType: .mp4)
+        let i = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: CVPixelBufferGetWidth(image),
+            AVVideoHeightKey: CVPixelBufferGetHeight(image),
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 30_000_000, AVVideoExpectedSourceFrameRateKey: 60],
+        ])
+        i.expectsMediaDataInRealTime = true
+        i.transform = CGAffineTransform(rotationAngle: angle)
+        w.add(i)
+        let a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: nil)
+        guard w.startWriting() else { throw w.error ?? CocoaError(.fileWriteUnknown) }
+        w.startSession(atSourceTime: stamp)
+        writer = w; input = i; adaptor = a
+    }
+
+    /// Finishes the video and calls back with what to tell the person.
+    func stop(_ done: @escaping (String) -> Void) {
+        wanted = false
+        guard let w = writer else { done("The recording could not start."); return }
+        writer = nil
+        input?.markAsFinished()
+        input = nil; adaptor = nil
+        guard w.status == .writing else {
+            done("The recording failed: \(w.error?.localizedDescription ?? "unknown problem")")
+            return
+        }
+        w.finishWriting {
+            guard w.status == .completed else {
+                done("The recording failed: \(w.error?.localizedDescription ?? "unknown problem")")
+                return
+            }
+            let kept = "Kept in the Files app, under PortalMZ."
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                guard status == .authorized || status == .limited else { done(kept); return }
+                PHPhotoLibrary.shared().performChanges({
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: w.outputURL)
+                }) { ok, _ in
+                    #if !targetEnvironment(simulator) // the build check looks at the file
+                    if ok { try? FileManager.default.removeItem(at: w.outputURL) }
+                    #endif
+                    done(ok ? "Saved to Photos." : kept)
+                }
+            }
+        }
+    }
+}

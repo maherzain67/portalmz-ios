@@ -27,7 +27,25 @@ struct PC: Equatable {
 /// Sends eye positions to the PC as small UDP packets: a lost one is simply
 /// skipped, so the picture never waits for old positions.
 final class Link {
-    enum Reply { case ok, wrongCode }
+    enum Reply: Equatable {
+        case ok, wrongCode
+        case needMarks                              // the PC was restarted and forgot the wall
+        case measured(id: Int, width: Double, height: Double)
+        case refused(id: Int, why: String)
+
+        init(_ text: String) {
+            let words = text.split(separator: " ", maxSplits: 2).map(String.init)
+            switch words.first {
+            case "code": self = .wrongCode
+            case "need": self = .needMarks
+            case "cal" where words.count == 3:
+                let size = words[2].split(separator: " ").compactMap { Double($0) }
+                if let id = Int(words[1]), size.count == 2 { self = .measured(id: id, width: size[0], height: size[1]) } else { self = .ok }
+            case "bad" where words.count == 3: self = .refused(id: Int(words[1]) ?? -1, why: words[2])
+            default: self = .ok
+            }
+        }
+    }
     var onReply: ((Reply) -> Void)?
 
     private let queue = DispatchQueue(label: "link", qos: .userInteractive)
@@ -71,7 +89,7 @@ final class Link {
         c.receiveMessage { [weak self, weak c] data, _, _, error in
             guard let self, let c, c === self.connection else { return }
             if let data, let text = String(data: data, encoding: .utf8) {
-                self.onReply?(text == "ok" ? .ok : .wrongCode)
+                self.onReply?(Reply(text))
             }
             if error == nil {
                 self.listen(c)
@@ -84,15 +102,16 @@ final class Link {
 
     /// Eye positions in metres, or nil when no face is visible.
     func send(_ eyes: (left: SIMD3<Float>, right: SIMD3<Float>)?) {
+        if let e = eyes { send("\"l\":\(list(e.left)),\"r\":\(list(e.right))") } else { send("\"lost\":true") }
+    }
+
+    func list(_ v: SIMD3<Float>) -> String { "[\(v.x),\(v.y),\(v.z)]" }
+
+    func send(_ body: String) {
         queue.async {
             guard self.ready, let c = self.connection, let pc = self.pc else { return }
             self.seq += 1
-            var text = "{\"k\":\"\(pc.code)\",\"s\":\(self.seq)"
-            if let e = eyes {
-                text += ",\"l\":[\(e.left.x),\(e.left.y),\(e.left.z)],\"r\":[\(e.right.x),\(e.right.y),\(e.right.z)]}"
-            } else {
-                text += ",\"lost\":true}"
-            }
+            let text = "{\"k\":\"\(pc.code)\",\"s\":\(self.seq),\(body)}"
             c.send(content: Data(text.utf8), completion: .idempotent)
         }
     }

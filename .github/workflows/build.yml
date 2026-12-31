@@ -32,11 +32,21 @@ jobs:
 
   simulator:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [film, eyes]
     steps:
       - uses: actions/checkout@v4
       - name: Build for the simulator
         run: |
+          UD=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=[x for r,v in json.load(sys.stdin)['devices'].items() if 'iOS' in r for x in v]
+          print(next((x['udid'] for w in ['iPhone 17 Pro','iPhone 16 Pro'] for x in d if x['name']==w),d[0]['udid']))")
+          echo "UD=$UD" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UD"
           which xcodegen || brew install xcodegen
           xcodegen generate
           xcodebuild -project PortalMZ.xcodeproj -target PortalMZ -configuration Debug \
@@ -44,24 +54,22 @@ jobs:
       - name: Run it against a pretend PC
         run: |
           mkdir -p shots
-          UD=$(xcrun simctl list devices available -j | python3 -c "
-          import json,sys
-          d=[x for r,v in json.load(sys.stdin)['devices'].items() if 'iOS' in r for x in v]
-          print(next((x['udid'] for w in ['iPhone 17 Pro','iPhone 16 Pro'] for x in d if x['name']==w),d[0]['udid']))")
-          xcrun simctl boot "$UD"
           xcrun simctl bootstatus "$UD" -b
           xcrun simctl install "$UD" build/Debug-iphonesimulator/PortalMZ.app
-          xcrun simctl launch "$UD" com.mz.portalmz; sleep 8
-          xcrun simctl io "$UD" screenshot shots/pairing.png
-          xcrun simctl terminate "$UD" com.mz.portalmz
-          python3 ci/pc.py 45 > shots/pc.txt & PC=$!
-          xcrun simctl launch "$UD" com.mz.portalmz -link "portalmz://127.0.0.1:5231?k=123456"; sleep 20
-          xcrun simctl io "$UD" screenshot shots/running.png
+          xcrun simctl privacy "$UD" grant photos-add com.mz.portalmz
+          python3 ci/pc.py ${{ matrix.mode }} 60 > shots/pc.txt & PC=$!
+          xcrun simctl launch "$UD" com.mz.portalmz -mode ${{ matrix.mode }} -auto 1 -link "portalmz://127.0.0.1:5231?k=123456"
+          for i in 1 2 3 4 5 6 7 8 9; do sleep 2; xcrun simctl io "$UD" screenshot "shots/${{ matrix.mode }}-$i.png" >/dev/null 2>&1; done
           wait $PC && OK=1 || OK=0
           cat shots/pc.txt
+          if [ ${{ matrix.mode }} = film ]; then
+            DATA=$(xcrun simctl get_app_container "$UD" com.mz.portalmz data)
+            cp "$DATA"/Documents/*.mp4 shots/film.mp4
+            swift ci/video.swift shots/film.mp4 | tee shots/video.txt
+          fi
           [ $OK = 1 ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: shots
+          name: shots-${{ matrix.mode }}
           path: shots
